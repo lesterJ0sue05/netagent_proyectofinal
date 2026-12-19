@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>NetAgent SDN - Tailscale</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div>
+                <h1>NetAgent SDN &mdash; Enlace Tailscale</h1>
+                <p id="live-status">Escaneo en tiempo real cada 3 segundos</p>
+            </div>
+            <div class="header-actions">
+                <button id="btn-escanear" type="button">Escanear Ahora</button>
+                <button id="btn-limpiar" type="button">Limpiar Bitácora y Pruebas</button>
+            </div>
+        </header>
+
+        <section class="sintoma-box">
+            <h2>Diagnosticar Síntoma con Agente IA (Ollama)</h2>
+            <div class="sintoma-row">
+                <select id="sel-nodo"></select>
+                <input id="txt-sintoma" type="text" placeholder="Describe solo el síntoma (ej. sin ruta o paquete bloqueado)">
+                <button id="btn-diagnosticar" type="button">Diagnosticar Síntoma</button>
+            </div>
+        </section>
+
+        <section id="alertas-box" class="hidden">
+            <h2>Diagnóstico y Propuestas Pendientes de Aprobación</h2>
+            <div id="alertas-lista"></div>
+        </section>
+
+        <section>
+            <h2>Nodos y Routers en Tiempo Real</h2>
+            <div id="servidores-grid" class="grid"></div>
+        </section>
+
+        <section>
+            <h2>Bitácora del Agente</h2>
+            <div id="bitacora-lista" class="log"></div>
+        </section>
+    </div>
+
+    <script>
+        let nodosCache = [];
+
+        async function consultarEstado() {
+            const resp = await fetch('/api/estado');
+            const data = await resp.json();
+
+            document.getElementById('live-status').textContent =
+                'Tiempo real activo (cada 3s) | Último escaneo: ' + data.timestamp;
+
+            nodosCache = data.servidores;
+            const sel = document.getElementById('sel-nodo');
+            const valorActual = sel.value;
+            sel.innerHTML = '';
+            data.servidores.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.id;
+                opt.textContent = s.apartado + ' (' + s.ip + ')';
+                sel.appendChild(opt);
+            });
+            if (valorActual) sel.value = valorActual;
+
+            const grid = document.getElementById('servidores-grid');
+            grid.innerHTML = '';
+            data.servidores.forEach(srv => {
+                const badgeClass = srv.estado === 'UP' ? 'up' : 'down';
+                const testClass = srv.prueba.ok === true ? 'test-ok' : (srv.prueba.ok === false ? 'test-fail' : 'test-idle');
+                const card = document.createElement('div');
+                card.className = 'srv-card';
+                card.innerHTML =
+                    '<div class="srv-top">' +
+                        '<strong>' + srv.apartado + '</strong>' +
+                        '<span class="badge ' + badgeClass + '">' + srv.estado + '</span>' +
+                    '</div>' +
+                    '<div class="srv-meta">TS: ' + srv.ip + ' | Lab: ' + srv.ip_lab + '</div>' +
+                    '<div class="srv-meta">' + srv.servicio + ' &mdash; Puerto ' + srv.puerto + '</div>' +
+                    '<div class="srv-actions">' +
+                        '<button type="button" class="btn-probar">Probar Servicio</button>' +
+                        '<button type="button" class="btn-revertir">Revertir Cambio</button>' +
+                    '</div>' +
+                    '<div class="prueba-box ' + testClass + '">' +
+                        '<div class="prueba-titulo">Prueba (' + srv.apartado + '): ' + srv.prueba_desc + '</div>' +
+                        '<div class="prueba-detalle">[' + srv.prueba.hora + '] ' + srv.prueba.resumen + '</div>' +
+                    '</div>';
+
+                card.querySelector('.btn-probar').addEventListener('click', () => probarServicio(srv.id));
+                card.querySelector('.btn-revertir').addEventListener('click', () => revertirCambio(srv.id));
+                grid.appendChild(card);
+            });
+
+            const secAlertas = document.getElementById('alertas-box');
+            const listaAlertas = document.getElementById('alertas-lista');
+            listaAlertas.innerHTML = '';
+
+            if (data.alertas.length > 0) {
+                secAlertas.classList.remove('hidden');
+                data.alertas.forEach(al => {
+                    const box = document.createElement('div');
+                    box.className = 'alerta-card';
+                    box.innerHTML =
+                        '<h3>' + al.apartado + ' &mdash; ' + al.host + ' (' + al.ip + ')</h3>' +
+                        '<pre class="diag-pre">' + al.diagnostico + '</pre>' +
+                        '<p><strong>Política:</strong> ' + al.solucion + '</p>' +
+                        '<code>' + al.comando + '</code>' +
+                        '<button type="button" class="btn-autorizar">Respaldar, Aprobar y Ejecutar</button>';
+                    box.querySelector('.btn-autorizar').addEventListener('click', () => autorizarReparacion(al.id));
+                    listaAlertas.appendChild(box);
+                });
+            } else {
+                secAlertas.classList.add('hidden');
+            }
+
+            const logEl = document.getElementById('bitacora-lista');
+            logEl.innerHTML = data.bitacora.map(item => '<div>' + item + '</div>').join('');
+        }
+
+        async function diagnosticarSintoma() {
+            const nodoId = document.getElementById('sel-nodo').value;
+            const sintoma = document.getElementById('txt-sintoma').value;
+            await fetch('/api/diagnosticar/' + nodoId, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sintoma })
+            });
+            await consultarEstado();
+        }
+
+        async function probarServicio(id) {
+            await fetch('/api/probar/' + id, { method: 'POST' });
+            await consultarEstado();
+        }
+
+        async function autorizarReparacion(id) {
+            await fetch('/api/remediar/' + id, { method: 'POST' });
+            await consultarEstado();
+        }
+
+        async function revertirCambio(id) {
+            await fetch('/api/revertir/' + id, { method: 'POST' });
+            await consultarEstado();
+        }
+
+        async function limpiarTodo() {
+            await fetch('/api/limpiar', { method: 'POST' });
+            await consultarEstado();
+        }
+
+        document.getElementById('btn-escanear').addEventListener('click', consultarEstado);
+        document.getElementById('btn-limpiar').addEventListener('click', limpiarTodo);
+        document.getElementById('btn-diagnosticar').addEventListener('click', diagnosticarSintoma);
+        consultarEstado();
+        setInterval(consultarEstado, 3000);
+    </script>
+</body>
+</html>

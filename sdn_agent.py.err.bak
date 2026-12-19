@@ -1,0 +1,174 @@
+import os
+import json
+import datetime
+import urllib.request
+import paramiko
+
+PABLO_TAILSCALE_IP = os.getenv("PABLO_IP", "100.84.5.57")
+HOST_TAILSCALE_IP = os.getenv("HOST_TS_IP", "100.91.113.48")
+EVE_TAILSCALE_IP = os.getenv("EVE_IP", "100.100.116.71")
+ANSIBLE_TAILSCALE_IP = os.getenv("ANSIBLE_IP", "100.89.111.122")
+
+EVE_SSH_USER = os.getenv("EVE_USER", "root")
+EVE_SSH_PASS = os.getenv("EVE_PASS", "galileo")
+ROUTER_SSH_USER = os.getenv("ROUTER_USER", EVE_SSH_USER)
+ROUTER_SSH_PASS = os.getenv("ROUTER_PASS", EVE_SSH_PASS)
+
+NODOS_RED = [
+    {
+        "id": "guatemala_01",
+        "apartado": "GUATEMALA-01 (LO 1.1.1.1)",
+        "host": "Guatemala-01",
+        "ip": os.getenv("GT01_IP", EVE_TAILSCALE_IP),
+        "ip_lab": "192.168.0.101",
+        "servicio": "Core / Tunnel1 IPsec (10.58.212.1)",
+        "puerto": 22,
+        "cred_tipo": "eve",
+        "cmd_interfaz": "ip -br addr || show ip interface brief",
+        "cmd_rutas": "ip route || show ip route",
+        "cmd_filtrado": "iptables -S 2>/dev/null || show crypto ipsec sa 2>/dev/null || true",
+        "cmd_respaldo": "ip addr show; echo '---ROUTES---'; ip route",
+        "cmd_remediar": "ip -br addr",
+        "cmd_revertir": "ip route show",
+        "prueba_desc": "Estado de red y alcance en host EVE-NG (ref. Guatemala-01 / 192.168.0.101)",
+        "cmd_prueba": "hostname && ip -br addr"
+    },
+    {
+        "id": "guatemala_02",
+        "apartado": "GUATEMALA-02 (LO 2.2.2.2)",
+        "host": "Guatemala-02",
+        "ip": os.getenv("GT02_IP", EVE_TAILSCALE_IP),
+        "ip_lab": "192.168.0.102",
+        "servicio": "Core / Tunnel1 IPsec (10.58.212.2)",
+        "puerto": 22,
+        "cred_tipo": "eve",
+        "cmd_interfaz": "ip -br addr || show ip interface brief",
+        "cmd_rutas": "ip route || show ip route",
+        "cmd_filtrado": "iptables -S 2>/dev/null || show crypto ipsec sa 2>/dev/null || true",
+        "cmd_respaldo": "ip addr show; echo '---ROUTES---'; ip route",
+        "cmd_remediar": "ip -br addr",
+        "cmd_revertir": "ip route show",
+        "prueba_desc": "Estado de red y alcance en host EVE-NG (ref. Guatemala-02 / 192.168.0.102)",
+        "cmd_prueba": "hostname && ip -br addr"
+    },
+    {
+        "id": "escuintla",
+        "apartado": "ESCUINTLA (LO 3.3.3.3)",
+        "host": "Escuintla",
+        "ip": os.getenv("ESC_IP", EVE_TAILSCALE_IP),
+        "ip_lab": "192.168.0.103",
+        "servicio": "Sucursal Escuintla / LAN 172.16.3.0/24",
+        "puerto": 22,
+        "cred_tipo": "eve",
+        "cmd_interfaz": "ip -br addr || show ip interface brief",
+        "cmd_rutas": "ip route || show ip route",
+        "cmd_filtrado": "iptables -S 2>/dev/null || show crypto ipsec sa 2>/dev/null || true",
+        "cmd_respaldo": "ip addr show; echo '---ROUTES---'; ip route",
+        "cmd_remediar": "ip -br addr",
+        "cmd_revertir": "ip route show",
+        "prueba_desc": "Estado de red y alcance en host EVE-NG (ref. Escuintla / 192.168.0.103)",
+        "cmd_prueba": "hostname && ip -br addr"
+    },
+    {
+        "id": "solola",
+        "apartado": "SOLOLA (LO 4.4.4.4)",
+        "host": "Solola",
+        "ip": os.getenv("SOL_IP", EVE_TAILSCALE_IP),
+        "ip_lab": "192.168.0.104",
+        "servicio": "Sucursal Solola / LAN 172.16.4.0/24",
+        "puerto": 22,
+        "cred_tipo": "eve",
+        "cmd_interfaz": "ip -br addr || show ip interface brief",
+        "cmd_rutas": "ip route || show ip route",
+        "cmd_filtrado": "iptables -S 2>/dev/null || show crypto ipsec sa 2>/dev/null || true",
+        "cmd_respaldo": "ip addr show; echo '---ROUTES---'; ip route",
+        "cmd_remediar": "ip -br addr",
+        "cmd_revertir": "ip route show",
+        "prueba_desc": "Estado de red y alcance en host EVE-NG (ref. Solola / 192.168.0.104)",
+        "cmd_prueba": "hostname && ip -br addr"
+    },
+    {
+        "id": "altaverapaz",
+        "apartado": "ALTAVERAPAZ (LO 5.5.5.5)",
+        "host": "AltaVerapaz",
+        "ip": os.getenv("AV_IP", EVE_TAILSCALE_IP),
+        "ip_lab": "192.168.0.105",
+        "servicio": "Sucursal AltaVerapaz / LAN 172.16.5.0/24",
+        "puerto": 22,
+        "cred_tipo": "eve",
+        "cmd_interfaz": "ip -br addr || show ip interface brief",
+        "cmd_rutas": "ip route || show ip route",
+        "cmd_filtrado": "iptables -S 2>/dev/null || show crypto ipsec sa 2>/dev/null || true",
+        "cmd_respaldo": "ip addr show; echo '---ROUTES---'; ip route",
+        "cmd_remediar": "ip -br addr",
+        "cmd_revertir": "ip route show",
+        "prueba_desc": "Estado de red y alcance en host EVE-NG (ref. AltaVerapaz / 192.168.0.105)",
+        "cmd_prueba": "hostname && ip -br addr"
+    }
+]
+
+RESPALDOS = {}
+
+def obtener_credenciales(cred_tipo):
+    if cred_tipo == "eve":
+        user = EVE_SSH_USER
+        passwd = EVE_SSH_PASS
+    elif cred_tipo == "ansible":
+        user = os.getenv("ANSIBLE_USER", "peet")
+        passwd = os.getenv("ANSIBLE_PASS", EVE_SSH_PASS)
+    else:
+        user = ROUTER_SSH_USER
+        passwd = ROUTER_SSH_PASS
+    if not passwd:
+        raise ValueError(f"Credencial faltante en entorno para '{cred_tipo}'. Configura .env.")
+    return user, passwd
+
+def ejecutar_ssh(ip, puerto, cred_tipo, comando, timeout=6):
+    user, passwd = obtener_credenciales(cred_tipo)
+    ssh = paramiko.SSHClient()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh.connect(
+        ip,
+        port=int(puerto),
+        username=user,
+        password=passwd,
+        timeout=timeout,
+        look_for_keys=False,
+        allow_agent=False
+    )
+    _, stdout, stderr = ssh.exec_command(comando)
+    rc = stdout.channel.recv_exit_status()
+    out = stdout.read().decode(errors="replace").strip()
+    err = stderr.read().decode(errors="replace").strip()
+    ssh.close()
+    return {"rc": rc, "out": out, "err": err}
+
+def tool_recolectar_evidencias(nodo):
+    evidencias = {"ip_utilizada": nodo["ip"]}
+    for clave, campo in [("interfaces", "cmd_interfaz"), ("rutas", "cmd_rutas"), ("filtrado", "cmd_filtrado")]:
+        res = ejecutar_ssh(nodo["ip"], nodo["puerto"], nodo["cred_tipo"], nodo[campo])
+        evidencias[clave] = {
+            "comando": nodo[campo],
+            "rc": res["rc"],
+            "salida": (res["out"] or res["err"] or "Sin salida")[:900]
+        }
+    return evidencias
+
+def tool_respaldar_previo(nodo):
+    res = ejecutar_ssh(nodo["ip"], nodo["puerto"], nodo["cred_tipo"], nodo["cmd_respaldo"], timeout=8)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    RESPALDOS[nodo["id"]] = {
+        "timestamp": stamp,
+        "ip": nodo["ip"],
+        "contenido": res["out"] or res["err"] or ""
+    }
+    return {"timestamp": stamp, "bytes": len(RESPALDOS[nodo["id"]]["contenido"])}
+
+def diagnosticar_con_ollama(nodo, sintoma, evidencias):
+    url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/") + "/api/chat"
+    model = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+    prompt_sistema = (
+        "Eres un asistente técnico de redes SDN y enrutamiento IPsec/OSPF. "
+        "Evalúa primero si el texto del usuario describe una falla/incidente real o una simple verificación/consulta de estado. "
+        "RESTRICCIONES DE ENTORNO (OBLIGATORIAS):\n"
+        "-
